@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Gesture Drawer — Haat Diye Aako 🎨</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#0b0b12;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:#fff; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover;
+    transform:scaleX(-1); background:#0b0b12; }
+  #draw { position:fixed; inset:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+
+  /* ---------- Toolbar ---------- */
+  #toolbar { position:fixed; top:0; left:0; right:0; z-index:20;
+    display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px;
+    padding:10px 8px; background:linear-gradient(rgba(0,0,0,.65), rgba(0,0,0,0)); }
+  .tbtn { border:2px solid rgba(255,255,255,.35); background:rgba(20,20,32,.75); color:#fff;
+    border-radius:999px; min-width:44px; height:44px; padding:0 14px; font-size:15px;
+    font-weight:700; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;
+    user-select:none; transition:transform .1s, border-color .1s; }
+  .tbtn:active { transform:scale(.93); }
+  .swatch { width:44px; padding:0; border-radius:50%; }
+  .swatch.active { border-color:#fff; box-shadow:0 0 0 3px rgba(255,255,255,.45), 0 0 14px rgba(255,255,255,.5); transform:scale(1.12); }
+  #brushLabel { min-width:34px; text-align:center; font-weight:800; font-size:16px;
+    text-shadow:0 1px 4px #000; }
+  #clearBtn { background:rgba(190,40,40,.8); }
+  #saveBtn  { background:rgba(30,150,70,.85); }
+
+  /* fingertip cursor + hover progress ring */
+  #cursor { position:fixed; z-index:30; width:26px; height:26px; border-radius:50%;
+    border:3px solid #fff; pointer-events:none; display:none;
+    transform:translate(-50%,-50%); box-shadow:0 0 10px rgba(0,0,0,.6); }
+  #ring { position:fixed; z-index:31; width:54px; height:54px; border-radius:50%;
+    pointer-events:none; display:none; transform:translate(-50%,-50%); }
+  #eraserRing { position:fixed; z-index:30; border-radius:50%; pointer-events:none; display:none;
+    border:3px dashed rgba(255,255,255,.85); transform:translate(-50%,-50%);
+    background:rgba(255,255,255,.08); }
+
+  #status { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:20;
+    background:rgba(0,0,0,.6); padding:8px 18px; border-radius:999px; font-size:15px;
+    font-weight:600; white-space:nowrap; max-width:94vw; overflow:hidden; text-overflow:ellipsis; }
+
+  /* ---------- Start screen ---------- */
+  #start { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(ellipse at center, #1b1b30 0%, #0b0b12 75%); padding:16px; }
+  .card { max-width:520px; width:100%; text-align:center; background:rgba(255,255,255,.06);
+    border:1px solid rgba(255,255,255,.14); border-radius:24px; padding:28px 22px; }
+  .card h1 { font-size:34px; margin-bottom:6px; }
+  .card p.sub { color:#c9c9e0; margin-bottom:18px; font-size:16px; }
+  .guide { text-align:left; margin:0 auto 20px; max-width:400px; font-size:16px; line-height:2; }
+  #startBtn { background:linear-gradient(135deg,#22c55e,#16a34a); color:#fff; border:none;
+    font-size:20px; font-weight:800; padding:16px 34px; border-radius:999px; cursor:pointer;
+    box-shadow:0 6px 24px rgba(34,197,94,.45); width:100%; max-width:400px; }
+  #startBtn:active { transform:scale(.97); }
+  #startBtn:disabled { opacity:.55; }
+  #mouseBtn { margin-top:12px; background:transparent; color:#c9c9e0; border:1px solid rgba(255,255,255,.3);
+    font-size:15px; font-weight:600; padding:11px 22px; border-radius:999px; cursor:pointer;
+    width:100%; max-width:400px; }
+  #error { display:none; margin-top:16px; background:rgba(220,50,50,.16);
+    border:1px solid rgba(220,50,50,.55); color:#ffd7d7; border-radius:14px;
+    padding:12px 14px; font-size:15px; line-height:1.55; }
+  .note { margin-top:14px; font-size:13px; color:#9a9ab5; line-height:1.5; }
+</style>
+</head>
+<body>
+
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="draw"></canvas>
+
+<div id="toolbar"></div>
+<div id="cursor"></div>
+<div id="ring"></div>
+<div id="eraserRing"></div>
+<div id="status">🎨 Gesture Drawer ready</div>
+
+<div id="start">
+  <div class="card">
+    <h1>🎨 Gesture Drawer</h1>
+    <p class="sub">Camera r samne haat naralei haway drawing hobe!</p>
+    <div class="guide">
+      ☝️ <b>1 angul</b> upore = aaka<br>
+      ✌️ <b>2 angul</b> = cursor (rong select korte angul dhore rakho)<br>
+      🤏 <b>Pinch</b> (buro angul + torjoni kache) = aaka<br>
+      ✊ <b>Mushti</b> = eraser, muche felba<br>
+      🖱️ Mouse / touch diyeo aaka jabe
+    </div>
+    <button id="startBtn">📷 Camera chalu koro</button>
+    <button id="mouseBtn">Camera chara mouse diye aaki</button>
+    <div id="error"></div>
+    <p class="note">Camera cholte hole page ta <b>HTTPS</b> ba <b>localhost</b> e khulte hobe,
+      ar browser e camera permission <b>Allow</b> dite hobe.</p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.js" crossorigin="anonymous"></script>
+<script>
+'use strict';
+/* ================= PURE LOGIC (unit-tested) ================= */
+/*PURE-START*/
+// Landmark index: 0 wrist, 4 thumb tip, 8 index tip, 12 middle tip,
+// 16 ring tip, 20 pinky tip; PIP joints: 6, 10, 14, 18.
+function fingerUp(lm, tip, pip) { return lm[tip].y < lm[pip].y; }
+function dist(a, b) { var dx = a.x - b.x, dy = a.y - b.y; return Math.sqrt(dx * dx + dy * dy); }
+
+// Returns: 'draw' | 'pinch' | 'hover' | 'erase' | 'none'
+function classifyGesture(lm) {
+  if (!lm || lm.length < 21) return 'none';
+  var index  = fingerUp(lm, 8, 6);
+  var middle = fingerUp(lm, 12, 10);
+  var ring   = fingerUp(lm, 16, 14);
+  var pinky  = fingerUp(lm, 20, 18);
+  if (!index && !middle && !ring && !pinky) return 'erase';       // fist
+  if (dist(lm[4], lm[8]) < 0.045 && !middle) return 'pinch';      // thumb+index close
+  if (index && !middle) return 'draw';                            // 1 finger
+  if (index && middle) return 'hover';                            // 2 fingers
+  return 'none';
+}
+function smoothPoint(prev, target, alpha) {
+  if (!prev) return { x: target.x, y: target.y };
+  return { x: prev.x + (target.x - prev.x) * alpha,
+           y: prev.y + (target.y - prev.y) * alpha };
+}
+/*PURE-END*/
+
+/* ================= STATE ================= */
+var COLORS = [
+  ['#eb3c3c', 'Laal'], ['#f58c28', 'Komla'], ['#f0dc28', 'Holud'],
+  ['#50c850', 'Sobuj'], ['#3cd2e6', 'Cyan'], ['#3c82eb', 'Neel'],
+  ['#eb5ac8', 'Golapi'], ['#f5f5f5', 'Sada']
+];
+var ERASER_R = 55;
+var state = {
+  color: '#3cd2e6', brush: 8, mode: 'none',
+  lastPoint: null, smooth: null, handSeen: false,
+  hoverBtn: null, hoverStart: 0, hoverCooldown: null, cameraOn: false
+};
+
+var video = document.getElementById('cam');
+var canvas = document.getElementById('draw');
+var ctx = canvas.getContext('2d');
+var statusEl = document.getElementById('status');
+var cursorEl = document.getElementById('cursor');
+var ringEl = document.getElementById('ring');
+var eraserEl = document.getElementById('eraserRing');
+var toolbar = document.getElementById('toolbar');
+
+function setStatus(t) { statusEl.textContent = t; }
+
+/* ================= CANVAS SIZE (keep drawing on resize) ================= */
+function resizeCanvas() {
+  var dpr = Math.min(window.devicePixelRatio || 1, 2);
+  var old = null;
+  if (canvas.width > 0) {
+    old = document.createElement('canvas');
+    old.width = canvas.width; old.height = canvas.height;
+    old.getContext('2d').drawImage(canvas, 0, 0);
+  }
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (old) ctx.drawImage(old, 0, 0, old.width / dpr, old.height / dpr);
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+/* ================= TOOLBAR ================= */
+var brushLabel;
+function makeBtn(label, title, onClick, cls) {
+  var b = document.createElement('button');
+  b.className = 'tbtn' + (cls ? ' ' + cls : '');
+  b.textContent = label; b.title = title;
+  b.addEventListener('click', onClick);
+  toolbar.appendChild(b);
+  return b;
+}
+COLORS.forEach(function (c) {
+  var b = makeBtn('', c[1], function () {
+    state.color = c[0];
+    toolbar.querySelectorAll('.swatch').forEach(function (s) { s.classList.remove('active'); });
+    b.classList.add('active');
+    setStatus('🎨 Rong: ' + c[1]);
+  }, 'swatch');
+  b.style.background = c[0];
+  if (c[0] === state.color) b.classList.add('active');
+});
+makeBtn('−', 'Brush choto', function () {
+  state.brush = Math.max(2, state.brush - 3); brushLabel.textContent = state.brush;
+  setStatus('🖌️ Brush choto: ' + state.brush);
+});
+brushLabel = document.createElement('span');
+brushLabel.id = 'brushLabel'; brushLabel.textContent = state.brush;
+toolbar.appendChild(brushLabel);
+makeBtn('+', 'Brush boro', function () {
+  state.brush = Math.min(40, state.brush + 3); brushLabel.textContent = state.brush;
+  setStatus('🖌️ Brush boro: ' + state.brush);
+});
+makeBtn('🧹 CLEAR', 'Sob muche felo', function () {
+  ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+  setStatus('🧹 Sob muche fela hoyeche');
+}).id = 'clearBtn';
+makeBtn('💾 SAVE', 'Drawing PNG save koro', saveDrawing).id = 'saveBtn';
+
+function saveDrawing() {
+  var out = document.createElement('canvas');
+  out.width = canvas.width; out.height = canvas.height;
+  var o = out.getContext('2d');
+  o.fillStyle = '#0b0b12'; o.fillRect(0, 0, out.width, out.height);
+  if (state.cameraOn && video.videoWidth > 0) {
+    // mirrored camera frame, cover-cropped like the screen
+    var vw = video.videoWidth, vh = video.videoHeight;
+    var scale = Math.max(out.width / vw, out.height / vh);
+    var dw = vw * scale, dh = vh * scale;
+    o.save(); o.translate(out.width, 0); o.scale(-1, 1);
+    o.drawImage(video, (out.width - dw) / 2, (out.height - dh) / 2, dw, dh);
+    o.restore();
+  }
+  o.drawImage(canvas, 0, 0);
+  out.toBlob(function (blob) {
+    if (!blob) { setStatus('❌ Save hoy nai, abar try koro'); return; }
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'gesture-drawing-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    setStatus('💾 Drawing save hoyeche!');
+  }, 'image/png');
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'c' || e.key === 'C') document.getElementById('clearBtn').click();
+  if (e.key === 's' || e.key === 'S') saveDrawing();
+});
+
+/* ================= DRAWING ================= */
+function strokeTo(p) {
+  if (!state.lastPoint) { state.lastPoint = p; dot(p); return; }
+  var a = state.lastPoint, d = Math.hypot(p.x - a.x, p.y - a.y);
+  var steps = Math.max(1, Math.floor(d / 4));
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.strokeStyle = state.color;
+  ctx.shadowColor = state.color;
+  for (var pass = 0; pass < 2; pass++) {           // glow pass + core pass
+    ctx.lineWidth = pass === 0 ? state.brush * 2.2 : state.brush;
+    ctx.globalAlpha = pass === 0 ? 0.28 : 1;
+    ctx.shadowBlur = pass === 0 ? 18 : 8;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y);
+    for (var i = 1; i <= steps; i++)
+      ctx.lineTo(a.x + (p.x - a.x) * i / steps, a.y + (p.y - a.y) * i / steps);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  state.lastPoint = p;
+}
+function dot(p) {
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = state.color; ctx.shadowColor = state.color; ctx.shadowBlur = 12;
+  ctx.beginPath(); ctx.arc(p.x, p.y, state.brush / 2, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+}
+function eraseAt(p) {
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.beginPath(); ctx.arc(p.x, p.y, ERASER_R, 0, Math.PI * 2); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+/* ================= COORDINATE MAP (mirrored, object-fit:cover) ================= */
+function mapPoint(nx, ny) {
+  var W = window.innerWidth, H = window.innerHeight;
+  var vw = video.videoWidth || 1280, vh = video.videoHeight || 720;
+  var scale = Math.max(W / vw, H / vh);
+  var dw = vw * scale, dh = vh * scale;
+  return { x: (W - dw) / 2 + (1 - nx) * dw, y: (H - dh) / 2 + ny * dh };
+}
+
+/* ================= TOOLBAR HOVER-SELECT ================= */
+function hoverSelect(p, now) {
+  var el = document.elementFromPoint(p.x, p.y);
+  var btn = (el && el.classList && el.classList.contains('tbtn')) ? el : null;
+  if (!btn || btn === state.hoverCooldown) {
+    if (!btn) state.hoverCooldown = null;
+    state.hoverBtn = null; ringEl.style.display = 'none';
+    return false;
+  }
+  if (state.hoverBtn !== btn) { state.hoverBtn = btn; state.hoverStart = now; }
+  var frac = Math.min(1, (now - state.hoverStart) / 800);
+  ringEl.style.display = 'block';
+  ringEl.style.left = p.x + 'px'; ringEl.style.top = p.y + 'px';
+  ringEl.style.background =
+    'conic-gradient(rgba(255,255,255,.95) ' + (frac * 360) + 'deg, rgba(255,255,255,.15) 0deg)';
+  ringEl.style.webkitMask = 'radial-gradient(circle, transparent 58%, #000 60%)';
+  ringEl.style.mask = 'radial-gradient(circle, transparent 58%, #000 60%)';
+  if (frac >= 1) {
+    btn.click();
+    state.hoverCooldown = btn; state.hoverBtn = null;
+    ringEl.style.display = 'none';
+  }
+  return true;
+}
+
+/* ================= HAND RESULTS ================= */
+function onResults(results) {
+  var now = performance.now();
+  var lm = results.multiHandLandmarks && results.multiHandLandmarks[0];
+  if (!lm) {
+    if (state.handSeen) setStatus('👋 Haat camera r samne ano');
+    state.handSeen = false; state.mode = 'none';
+    state.lastPoint = null; state.smooth = null;
+    cursorEl.style.display = 'none'; eraserEl.style.display = 'none';
+    ringEl.style.display = 'none'; state.hoverBtn = null;
+    return;
+  }
+  state.handSeen = true;
+  var gesture = classifyGesture(lm);
+  var tip = mapPoint(lm[8].x, lm[8].y);
+  state.smooth = smoothPoint(state.smooth, tip, 0.55);
+  var p = state.smooth;
+  var toolbarBottom = toolbar.getBoundingClientRect().bottom + 6;
+  var overToolbar = p.y < toolbarBottom;
+
+  eraserEl.style.display = 'none';
+
+  if (gesture === 'erase') {
+    var palm = mapPoint((lm[0].x + lm[9].x) / 2, (lm[0].y + lm[9].y) / 2);
+    eraseAt(palm);
+    eraserEl.style.display = 'block';
+    eraserEl.style.width = eraserEl.style.height = (ERASER_R * 2) + 'px';
+    eraserEl.style.left = palm.x + 'px'; eraserEl.style.top = palm.y + 'px';
+    cursorEl.style.display = 'none'; ringEl.style.display = 'none';
+    state.lastPoint = null;
+    if (state.mode !== 'erase') setStatus('✊ Eraser — mushti narale muchbe');
+    state.mode = 'erase';
+    return;
+  }
+
+  cursorEl.style.display = 'block';
+  cursorEl.style.left = p.x + 'px'; cursorEl.style.top = p.y + 'px';
+  cursorEl.style.borderColor = state.color;
+  cursorEl.style.background = (gesture === 'draw' || gesture === 'pinch')
+    ? state.color : 'transparent';
+
+  if (overToolbar && gesture !== 'none') {          // select, don't draw
+    state.lastPoint = null;
+    hoverSelect(p, now);
+    if (state.mode !== 'toolbar') setStatus('✌️ Button er upor angul dhore rakho');
+    state.mode = 'toolbar';
+    return;
+  }
+  ringEl.style.display = 'none'; state.hoverBtn = null;
+
+  if (gesture === 'draw' || gesture === 'pinch') {
+    var drawP = gesture === 'pinch'
+      ? mapPoint((lm[4].x + lm[8].x) / 2, (lm[4].y + lm[8].y) / 2) : p;
+    if (gesture === 'pinch') drawP = smoothPoint(state.lastPoint, drawP, 0.55);
+    strokeTo(drawP);
+    if (state.mode !== gesture)
+      setStatus(gesture === 'pinch' ? '🤏 Pinch diye aakcho' : '☝️ Aakcho!');
+    state.mode = gesture;
+  } else {
+    state.lastPoint = null;
+    if (gesture === 'hover' && state.mode !== 'hover')
+      setStatus('✌️ Cursor — 1 angul tullei aaka shuru');
+    state.mode = gesture;
+  }
+}
+
+/* ================= MOUSE / TOUCH FALLBACK ================= */
+var pointerDown = false;
+canvas.addEventListener('pointerdown', function (e) {
+  pointerDown = true; state.lastPoint = null;
+  strokeTo({ x: e.clientX, y: e.clientY });
+});
+canvas.addEventListener('pointermove', function (e) {
+  if (pointerDown) strokeTo({ x: e.clientX, y: e.clientY });
+});
+['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) {
+  canvas.addEventListener(ev, function () { pointerDown = false; state.lastPoint = null; });
+});
+
+/* ================= START ================= */
+var startEl = document.getElementById('start');
+var startBtn = document.getElementById('startBtn');
+var errorEl = document.getElementById('error');
+
+function showError(msg) {
+  errorEl.style.display = 'block';
+  errorEl.innerHTML = msg;
+  startBtn.disabled = false;
+  startBtn.textContent = '📷 Abar try koro';
+}
+
+document.getElementById('mouseBtn').addEventListener('click', function () {
+  startEl.style.display = 'none';
+  setStatus('🖱️ Mouse / touch diye aako');
+});
+
+startBtn.addEventListener('click', function () {
+  errorEl.style.display = 'none';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showError('❌ Ei browser e camera cholbe na. Page ta <b>HTTPS</b> ba <b>localhost</b> e kholo, ' +
+      'na hole "Camera chara mouse diye aaki" chap dao.');
+    return;
+  }
+  if (typeof Hands === 'undefined' || typeof Camera === 'undefined') {
+    showError('❌ Hand-tracking library load hoy nai. Internet connection check kore page ta reload koro.');
+    return;
+  }
+  startBtn.disabled = true;
+  startBtn.textContent = '⏳ Camera chalu hocche...';
+
+  var hands = new Hands({
+    locateFile: function (f) {
+      return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f;
+    }
+  });
+  hands.setOptions({
+    maxNumHands: 1, modelComplexity: 1,
+    minDetectionConfidence: 0.6, minTrackingConfidence: 0.5
+  });
+  hands.onResults(onResults);
+
+  var camera = new Camera(video, {
+    onFrame: function () { return hands.send({ image: video }); },
+    facingMode: 'user', width: 1280, height: 720
+  });
+  camera.start().then(function () {
+    state.cameraOn = true;
+    startEl.style.display = 'none';
+    setStatus('👋 Haat camera r samne ano');
+  }).catch(function (err) {
+    var name = err && err.name;
+    if (name === 'NotAllowedError')
+      showError('❌ Camera permission dewa hoy nai. Browser er address bar er camera icon e click kore ' +
+        '<b>Allow</b> dao, tarpor abar try koro.');
+    else if (name === 'NotFoundError' || name === 'OverconstrainedError')
+      showError('❌ Camera pawa jay nai. Webcam / phone camera connect ache kina check koro.');
+    else
+      showError('❌ Camera chalu hoy nai (' + (name || 'unknown error') + '). ' +
+        'Page ta HTTPS ba localhost e ache kina check kore abar try koro.');
+  });
+});
+</script>
+</body>
+</html>
