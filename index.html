@@ -148,6 +148,9 @@
     transition:background .15s, transform .15s; }
   #mouseBtn:hover { background:rgba(255,255,255,.14); }
   #mouseBtn:active { transform:scale(.97); }
+  #camHint { display:none; margin-top:12px; background:rgba(245,158,11,.16);
+    border:1px solid rgba(245,158,11,.55); color:#ffe9c4; border-radius:14px;
+    padding:11px 14px; font-size:15px; line-height:1.55; }
   #error { display:none; margin-top:16px; background:rgba(220,50,50,.16);
     border:1px solid rgba(220,50,50,.55); color:#ffd7d7; border-radius:14px;
     padding:12px 14px; font-size:15px; line-height:1.55; }
@@ -192,6 +195,7 @@
       Camera chalu koro
     </button>
     <button id="mouseBtn">Camera chara mouse diye aaki</button>
+    <div id="camHint"></div>
     <div id="error"></div>
     <p class="note">Camera cholte hole page ta <b>HTTPS</b> ba <b>localhost</b> e khulte hobe,
       ar browser e camera permission <b>Allow</b> dite hobe.<br>
@@ -350,6 +354,157 @@ FpsCounter.prototype.rate = function (now) {
   this._prune(now);
   return this.times.length;
 };
+
+/* ---- Camera startup robustness (timeout + fallback chain) ----
+   Brave/Android e getUserMedia ba video.play() majhe majhe promise
+   settle-i kore na — tai prottek attempt e timeout, tarpor shohoj
+   constraints diye abar try. Permission prompt pending thakle prothom
+   attempt 8s e hint dekhiye 20s porjonto opekkha kore, prompt nosto
+   kore na. NotAllowedError (permission na) hole retry hoy na. */
+function cameraAttempts(facing) {
+  return [
+    { video: { facingMode: { ideal: facing },
+               width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+    { video: { facingMode: { ideal: facing } }, audio: false },
+    { video: true, audio: false }
+  ];
+}
+function stopStreamTracks(s) {
+  if (!s || !s.getTracks) return;
+  try { s.getTracks().forEach(function (tr) { try { tr.stop(); } catch (e) {} }); }
+  catch (e) {}
+}
+function streamHasLiveTrack(s) {
+  if (!s || !s.getTracks) return false;
+  try {
+    return s.getTracks().some(function (tr) { return tr.readyState === 'live'; });
+  } catch (e) { return false; }
+}
+/* getUserMedia with slow-hint + hard timeout. Timeout er pore promise
+   resolve hole sei stream er track bondho kore dewa hoy (leak / duita
+   camera ekshathe jeno na chole). */
+function gumWithTimeout(getUM, constraints, timeoutMs, slowMs, onSlow) {
+  return new Promise(function (resolve, reject) {
+    var settled = false, timedOut = false;
+    var slowTimer = null;
+    if (slowMs && onSlow) {
+      slowTimer = setTimeout(function () { if (!settled) onSlow(); }, slowMs);
+    }
+    var timer = setTimeout(function () {
+      if (settled) return;
+      timedOut = true; settled = true;
+      if (slowTimer) clearTimeout(slowTimer);
+      var err = new Error('Camera start timeout');
+      err.name = 'TimeoutError';
+      reject(err);
+    }, timeoutMs);
+    var p;
+    try { p = getUM(constraints); }
+    catch (e) {
+      settled = true; clearTimeout(timer);
+      if (slowTimer) clearTimeout(slowTimer);
+      reject(e); return;
+    }
+    Promise.resolve(p).then(function (s) {
+      if (timedOut) { stopStreamTracks(s); return; }
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      if (slowTimer) clearTimeout(slowTimer);
+      resolve(s);
+    }, function (err) {
+      if (timedOut || settled) return;
+      settled = true; clearTimeout(timer);
+      if (slowTimer) clearTimeout(slowTimer);
+      reject(err);
+    });
+  });
+}
+/* video.play() hang holeo atkabe na: loadeddata / readyState>=2 /
+   live track thaklei egiye jay. AbortError (play interrupted) stream
+   active thakle fatal na. */
+function playVideoSafely(videoEl, timeoutMs) {
+  return new Promise(function (resolve, reject) {
+    var done = false;
+    function finish(err) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (videoEl.removeEventListener) {
+        videoEl.removeEventListener('loadeddata', onData);
+        videoEl.removeEventListener('canplay', onData);
+      }
+      if (err) reject(err); else resolve();
+    }
+    function onData() { finish(null); }
+    var timer = setTimeout(function () {
+      if (videoEl.readyState >= 2 || streamHasLiveTrack(videoEl.srcObject)) finish(null);
+      else {
+        var err = new Error('Video play timeout');
+        err.name = 'TimeoutError';
+        finish(err);
+      }
+    }, timeoutMs || 3000);
+    if (videoEl.addEventListener) {
+      videoEl.addEventListener('loadeddata', onData);
+      videoEl.addEventListener('canplay', onData);
+    }
+    var p;
+    try { p = videoEl.play(); }
+    catch (e) {
+      if (videoEl.readyState >= 2 || streamHasLiveTrack(videoEl.srcObject)) finish(null);
+      else finish(e);
+      return;
+    }
+    if (p && p.then) {
+      p.then(function () { finish(null); }, function (err) {
+        if (err && err.name === 'AbortError' &&
+            (videoEl.readyState >= 2 || streamHasLiveTrack(videoEl.srcObject))) {
+          finish(null);
+        } else if (videoEl.readyState >= 2) {
+          finish(null);
+        } else if (err && err.name === 'AbortError') {
+          /* data ashar opekkha — loadeddata ba timeout decide korbe */
+        } else {
+          finish(err);
+        }
+      });
+    } else if (videoEl.readyState >= 2) {
+      finish(null);
+    }
+    /* readyState age thekei >=2 hole play() pending thakleo egiye jao */
+    if (videoEl.readyState >= 2) finish(null);
+  });
+}
+/* Full chain: attempt 1 (20s, 8s e permission hint) -> attempt 2 (8s)
+   -> attempt 3 (8s). opts: {timeouts, slowMs, onProgress(attempt,total,phase),
+   attach(stream) -> Promise}. attach fail hole track bondho kore next try.
+   NotAllowedError/SecurityError e retry nai. */
+function acquireCameraStream(getUM, facing, opts) {
+  opts = opts || {};
+  var attempts = cameraAttempts(facing);
+  var timeouts = opts.timeouts || [20000, 8000, 8000];
+  var slowMs = (opts.slowMs == null) ? 8000 : opts.slowMs;
+  function tryAttempt(i) {
+    if (opts.onProgress) opts.onProgress(i + 1, attempts.length, 'try');
+    var onSlow = (i === 0 && opts.onProgress)
+      ? function () { opts.onProgress(1, attempts.length, 'wait'); }
+      : null;
+    return gumWithTimeout(getUM, attempts[i], timeouts[i] || 8000,
+                          i === 0 ? slowMs : 0, onSlow)
+      .then(function (s) {
+        if (!opts.attach) return s;
+        return Promise.resolve(opts.attach(s)).then(function () { return s; },
+          function (err) { stopStreamTracks(s); throw err; });
+      })
+      .catch(function (err) {
+        var name = err && err.name;
+        if (name === 'NotAllowedError' || name === 'SecurityError') throw err;
+        if (i + 1 >= attempts.length) throw err;
+        return tryAttempt(i + 1);
+      });
+  }
+  return tryAttempt(0);
+}
 /*PURE-END*/
 
 /* ================= STATE ================= */
@@ -1081,23 +1236,28 @@ function sendLoop() {
     sending = false;
   }).catch(function () { sending = false; });
 }
-function startStream(facing, stopFirst) {
+function startStream(facing, stopFirst, onProgress) {
   if (stopFirst && stream) {
-    stream.getTracks().forEach(function (tr) { tr.stop(); });
+    stopStreamTracks(stream);
     stream = null;
   }
-  return navigator.mediaDevices.getUserMedia({
-    video: {
-      facingMode: { ideal: facing },
-      width: { ideal: 1280 }, height: { ideal: 720 }
-    },
-    audio: false
+  var getUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  return acquireCameraStream(getUM, facing, {
+    onProgress: onProgress,
+    attach: function (s) {
+      if (stream && stream !== s) stopStreamTracks(stream);
+      stream = s;
+      video.srcObject = s;
+      video.style.transform = (facing === 'user') ? 'scaleX(-1)' : 'none';
+      return playVideoSafely(video, 3000);
+    }
   }).then(function (s) {
-    if (stream) stream.getTracks().forEach(function (tr) { tr.stop(); });
     stream = s;
-    video.srcObject = s;
-    video.style.transform = (facing === 'user') ? 'scaleX(-1)' : 'none';
-    return video.play();
+    return s;
+  }).catch(function (err) {
+    /* attach/play fail hole acquire chain track bondho kore diyeche */
+    if (stream && !streamHasLiveTrack(stream)) stream = null;
+    throw err;
   });
 }
 function flipCamera() {
@@ -1107,7 +1267,10 @@ function flipCamera() {
   }
   var next = state.facing === 'user' ? 'environment' : 'user';
   setStatus('🔄 Camera bodlacche...');
-  startStream(next, true).then(function () {
+  startStream(next, true, function (attempt, total, phase) {
+    if (phase === 'try' && attempt > 1)
+      setStatus('⏳ Abar try hocche (' + attempt + '/' + total + ')...');
+  }).then(function () {
     state.facing = next;
     handsArr.forEach(function (h) {
       h.tipFilter.reset(); h.palmFilter.reset(); h.display = null; endHandAction(h);
@@ -1115,8 +1278,12 @@ function flipCamera() {
     setStatus(next === 'user' ? '🤳 Front camera' : '📷 Back camera');
   }).catch(function () {
     // revert to previous camera
-    startStream(state.facing).catch(function () {});
-    setStatus('❌ Onno camera pawa jay nai');
+    startStream(state.facing).then(function () {
+      setStatus('❌ Onno camera pawa jay nai — ager camera te fire gelam');
+    }).catch(function () {
+      state.cameraOn = false;
+      setStatus('❌ Camera bondho hoye geche — page reload kore abar try koro');
+    });
   });
 }
 
@@ -1124,13 +1291,23 @@ function flipCamera() {
 var startEl = document.getElementById('start');
 var startBtn = document.getElementById('startBtn');
 var errorEl = document.getElementById('error');
+var camHintEl = document.getElementById('camHint');
 
+function showCamHint(msg) {
+  if (!msg) { camHintEl.style.display = 'none'; camHintEl.innerHTML = ''; return; }
+  camHintEl.style.display = 'block';
+  camHintEl.innerHTML = msg;
+}
 function showError(msg) {
+  showCamHint(null);
   errorEl.style.display = 'block';
   errorEl.innerHTML = msg;
   startBtn.disabled = false;
   startBtn.innerHTML = '📷 Abar try koro';
 }
+var BRAVE_HINT = '<br><br>🦁 <b>Brave browser hole:</b> address bar er lock/settings icon → ' +
+  '<b>Site settings / Permissions → Camera → Allow</b> koro, ar <b>Brave Shields (singho icon) off</b> ' +
+  'kore abar try koro. Na hole <b>Chrome</b> e link ta khule try koro.';
 
 document.getElementById('mouseBtn').addEventListener('click', function () {
   startEl.style.display = 'none';
@@ -1151,19 +1328,34 @@ startBtn.addEventListener('click', function () {
   }
   startBtn.disabled = true;
   startBtn.innerHTML = '⏳ Camera chalu hocche...';
+  showCamHint(null);
 
-  handsObj = new Hands({
-    locateFile: function (f) {
-      return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f;
+  if (!handsObj) {
+    handsObj = new Hands({
+      locateFile: function (f) {
+        return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f;
+      }
+    });
+    handsObj.setOptions({
+      maxNumHands: 2, modelComplexity: 1,
+      minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
+    });
+    handsObj.onResults(onResults);
+  }
+
+  startStream(state.facing, false, function (attempt, total, phase) {
+    if (phase === 'wait') {
+      /* permission prompt pending thakte pare — prompt nosto na kore
+         hint dekhiye opekkha (prothom attempt 20s porjonto) */
+      showCamHint('👆 <b>Permission chaile Allow chap dao</b> — opekkha kortesi...');
+    } else if (attempt > 1) {
+      showCamHint(null);
+      startBtn.innerHTML = '⏳ Abar try hocche (' + attempt + '/' + total + ')...';
+    } else {
+      startBtn.innerHTML = '⏳ Camera chalu hocche...';
     }
-  });
-  handsObj.setOptions({
-    maxNumHands: 2, modelComplexity: 1,
-    minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
-  });
-  handsObj.onResults(onResults);
-
-  startStream(state.facing).then(function () {
+  }).then(function () {
+    showCamHint(null);
     state.cameraOn = true;
     startEl.style.display = 'none';
     applyBg();
@@ -1171,14 +1363,17 @@ startBtn.addEventListener('click', function () {
     setStatus('👋 Haat camera r samne ano');
   }).catch(function (err) {
     var name = err && err.name;
-    if (name === 'NotAllowedError')
-      showError('❌ Camera permission dewa hoy nai. Browser er address bar er camera icon e click kore ' +
-        '<b>Allow</b> dao, tarpor abar try koro.');
+    if (name === 'NotAllowedError' || name === 'SecurityError')
+      showError('❌ Camera permission dewa hoy nai. Address bar er lock/settings icon theke ' +
+        '<b>Camera → Allow</b> kore abar try koro.' + BRAVE_HINT);
     else if (name === 'NotFoundError' || name === 'OverconstrainedError')
-      showError('❌ Camera pawa jay nai. Webcam / phone camera connect ache kina check koro.');
+      showError('❌ Camera pawa jay nai. Webcam / phone camera connect ache kina check koro.' + BRAVE_HINT);
+    else if (name === 'TimeoutError' || name === 'NotReadableError' || name === 'AbortError')
+      showError('❌ Camera start hote onek deri hocche / camera onno app e busy thakte pare. ' +
+        'Onno camera app bondho kore page reload diye abar try koro.' + BRAVE_HINT);
     else
       showError('❌ Camera chalu hoy nai (' + (name || 'unknown error') + '). ' +
-        'Page ta HTTPS ba localhost e ache kina check kore abar try koro.');
+        'Page ta HTTPS ba localhost e ache kina check kore abar try koro.' + BRAVE_HINT);
   });
 });
 
