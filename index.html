@@ -82,11 +82,24 @@
   @keyframes recPulse { 50% { opacity:.25; transform:scale(.8); } }
 
   @media (max-width:760px) {
-    #toolbar { top:56px; padding:8px 10px; border-radius:24px; gap:5px; }
-    .tbtn { min-width:38px; height:38px; padding:0 9px; }
-    .swatch { width:30px; height:30px; min-width:30px; }
-    .tbtn .lbl { display:none; }
     #fpsBadge { top:10px; right:10px; }
+  }
+  /* Portrait phone: ek row scrollable toolbar — screen er majhkhane
+     jeno boro grid hoye na dhake (max ~22% height, sadharonoto ~64px). */
+  @media (max-width:760px) and (orientation:portrait) {
+    #toolbar { top:48px; left:6px; right:6px; transform:none;
+      max-width:none; max-height:22vh; flex-wrap:nowrap;
+      justify-content:flex-start; overflow-x:auto; overflow-y:hidden;
+      -webkit-overflow-scrolling:touch; padding:7px 8px;
+      border-radius:22px; gap:5px;
+      -webkit-backdrop-filter:blur(8px) saturate(140%);
+      backdrop-filter:blur(8px) saturate(140%); }
+    .tbtn { min-width:42px; height:42px; padding:0 10px; flex:none; }
+    .swatch { width:38px; height:38px; min-width:38px; }
+    .tbtn .lbl { display:none; }
+    .divider { flex:none; align-self:center; height:30px; margin:0 2px; }
+    #brushWrap { flex:none; }
+    #status { bottom:12px; font-size:13px; padding:8px 16px; }
   }
 
   /* fingertip cursors + hover progress ring + eraser rings */
@@ -355,16 +368,58 @@ FpsCounter.prototype.rate = function (now) {
   return this.times.length;
 };
 
+/* ---- Performance mode (Speed / Quality) ----
+   Phone / low-end device e Speed default: lite model (complexity 0),
+   640x480 camera, canvas DPR 1 — FPS onek bhalo thake. Boro screen /
+   shokto device e Quality: full model + 1280x720. User er choice
+   localStorage e thake, seta-i age. */
+function perfModeFor(env) {
+  env = env || {};
+  if (env.saved === 'speed' || env.saved === 'quality') return env.saved;
+  var width = (typeof env.width === 'number') ? env.width : 1024;
+  var cores = (typeof env.cores === 'number' && env.cores > 0) ? env.cores : 8;
+  return (width < 768 || cores <= 4) ? 'speed' : 'quality';
+}
+function modeSettings(mode) {
+  return mode === 'quality'
+    ? { modelComplexity: 1, camW: 1280, camH: 720, dprCap: 1.5, icon: '✨', label: 'Quality' }
+    : { modelComplexity: 0, camW: 640, camH: 480, dprCap: 1, icon: '⚡', label: 'Speed' };
+}
+/* Inference throttle: Hands e frame pathano hobe sorbochcho ~30fps. */
+function shouldSendFrame(now, lastSendAt, busy) {
+  if (busy) return false;
+  return (now - lastSendAt) >= 33;
+}
+/* Hand slot assignment: handedness label (Left/Right) mirror camera te
+   ulta-palta hoye ek haat kei duita cursor baniye felto. Ekhon ager
+   position er kachakachi slot ei haat thake — ek haat = ek cursor. */
+function assignHandSlots(prevTips, newTips) {
+  function d2(a, b) {
+    if (!a || !b) return 1e9;
+    var dx = a.x - b.x, dy = a.y - b.y;
+    return dx * dx + dy * dy;
+  }
+  if (!newTips || !newTips.length) return [];
+  if (newTips.length === 1) {
+    if (!prevTips[0] && !prevTips[1]) return [0];
+    return [d2(prevTips[0], newTips[0]) <= d2(prevTips[1], newTips[0]) ? 0 : 1];
+  }
+  var straight = d2(prevTips[0], newTips[0]) + d2(prevTips[1], newTips[1]);
+  var swapped = d2(prevTips[1], newTips[0]) + d2(prevTips[0], newTips[1]);
+  return swapped < straight ? [1, 0] : [0, 1];
+}
+
 /* ---- Camera startup robustness (timeout + fallback chain) ----
    Brave/Android e getUserMedia ba video.play() majhe majhe promise
    settle-i kore na — tai prottek attempt e timeout, tarpor shohoj
    constraints diye abar try. Permission prompt pending thakle prothom
    attempt 8s e hint dekhiye 20s porjonto opekkha kore, prompt nosto
    kore na. NotAllowedError (permission na) hole retry hoy na. */
-function cameraAttempts(facing) {
+function cameraAttempts(facing, mode) {
+  var ms = modeSettings(mode || 'quality');
   return [
     { video: { facingMode: { ideal: facing },
-               width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+               width: { ideal: ms.camW }, height: { ideal: ms.camH } }, audio: false },
     { video: { facingMode: { ideal: facing } }, audio: false },
     { video: true, audio: false }
   ];
@@ -481,7 +536,7 @@ function playVideoSafely(videoEl, timeoutMs) {
    NotAllowedError/SecurityError e retry nai. */
 function acquireCameraStream(getUM, facing, opts) {
   opts = opts || {};
-  var attempts = cameraAttempts(facing);
+  var attempts = cameraAttempts(facing, opts.mode);
   var timeouts = opts.timeouts || [20000, 8000, 8000];
   var slowMs = (opts.slowMs == null) ? 8000 : opts.slowMs;
   function tryAttempt(i) {
@@ -522,6 +577,13 @@ var state = {
   bg: 'camera',            // camera | black | white
   facing: 'user',          // user (front, mirrored) | environment (back)
   cameraOn: false, recording: false, fpsMini: false,
+  perfMode: perfModeFor({
+    saved: (function () {
+      try { return localStorage.getItem('gd-perf-mode'); } catch (e) { return null; }
+    })(),
+    width: window.innerWidth,
+    cores: navigator.hardwareConcurrency
+  }),
   hoverBtn: null, hoverStart: 0, hoverCooldown: null
 };
 var renderFps = new FpsCounter();
@@ -594,7 +656,8 @@ function doUndo() {
 
 /* ================= CANVAS SIZE ================= */
 function resizeCanvas() {
-  var dpr = Math.min(window.devicePixelRatio || 1, 1.5);   // cap for perf
+  var cap = window.innerWidth < 768 ? 1 : modeSettings(state.perfMode).dprCap;
+  var dpr = Math.min(window.devicePixelRatio || 1, cap);   // cap for perf
   canvas.width = Math.round(window.innerWidth * dpr);
   canvas.height = Math.round(window.innerHeight * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -627,21 +690,22 @@ function drawSegment(c, s) {
     linePass(c, s, s.brush * 2.2, 0.22, s.color);
     linePass(c, s, s.brush, 1, s.color);
     linePass(c, s, Math.max(1, s.brush * 0.35), 0.9, '#ffffff');
-  } else {  // pen (cheap glow, no shadowBlur)
-    linePass(c, s, s.brush * 2.4, 0.22, s.color);
+  } else {  // pen (cheap glow, no shadowBlur; speed mode e glow nai)
+    if (s.glow !== false) linePass(c, s, s.brush * 2.4, 0.22, s.color);
     linePass(c, s, s.brush, 1, s.color);
   }
 }
 function makeSegment(a, b) {
   var s = {
     ax: a.x, ay: a.y, bx: b.x, by: b.y,
-    color: currentColor(), brush: state.brush, style: state.style, dots: null
+    color: currentColor(), brush: state.brush, style: state.style, dots: null,
+    glow: state.perfMode !== 'speed'
   };
   if (state.style === 'spray') {
     s.dots = [];
     var dx = b.x - a.x, dy = b.y - a.y;
     var d = Math.sqrt(dx * dx + dy * dy);
-    var n = Math.max(6, Math.min(60, Math.round(d * 1.6) + 10));
+    var n = Math.max(6, Math.min(state.perfMode === 'speed' ? 28 : 60, Math.round(d * 1.6) + 10));
     var spread = state.brush * 1.7;
     for (var i = 0; i < n; i++) {
       var t = Math.random();
@@ -713,7 +777,7 @@ function strokeTo(holder, p) {
   var dx = p.x - a.x, dy = p.y - a.y;
   var d = Math.sqrt(dx * dx + dy * dy);
   if (d < 0.6) return;                              // ignore micro-jitter
-  var steps = Math.max(1, Math.floor(d / 5));       // interpolate fast moves
+  var steps = Math.max(1, Math.floor(d / 8));       // interpolate fast moves
   var prev = a;
   for (var i = 1; i <= steps; i++) {
     var cur = { x: a.x + dx * i / steps, y: a.y + dy * i / steps };
@@ -742,7 +806,7 @@ var ICONS = {
   bg:    '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L6 21"/></svg>',
   flip:  '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><path d="M9.5 13.5a2.5 2.5 0 0 1 4.3-1.7M14.5 12.5a2.5 2.5 0 0 1-4.3 1.7"/></svg>'
 };
-var brushLabel, brushDot, bgBtn, recordBtn, recLabel;
+var brushLabel, brushDot, bgBtn, recordBtn, recLabel, modeBtn;
 function makeBtn(html, title, onClick, cls) {
   var b = document.createElement('button');
   b.className = 'tbtn' + (cls ? ' ' + cls : '');
@@ -776,6 +840,13 @@ function refreshToolbar() {
   });
   var bgNames = { camera: 'Camera', black: 'Kalo', white: 'Sada' };
   bgBtn.innerHTML = ICONS.bg + '<span class="lbl">' + bgNames[state.bg] + '</span>';
+  if (modeBtn) {
+    var ms = modeSettings(state.perfMode);
+    modeBtn.innerHTML = ms.icon + '<span class="lbl">' + ms.label + '</span>';
+    modeBtn.title = state.perfMode === 'speed'
+      ? '⚡ Speed mode (fast) — tap kore ✨ Quality'
+      : '✨ Quality mode — tap kore ⚡ Speed (fast)';
+  }
   updateBrushUI();
 }
 
@@ -852,6 +923,7 @@ divider();
 /* background / camera flip / record */
 bgBtn = makeBtn('', 'Background: Camera / Kalo / Sada (B)', cycleBg);
 makeBtn(ICONS.flip + '<span class="lbl">FLIP</span>', 'Front/back camera (F)', flipCamera);
+modeBtn = makeBtn('', 'Speed / Quality mode', togglePerfMode);
 recordBtn = makeBtn('<span class="recDot"></span><span id="recLabel">REC</span>',
   'Video record (R)', toggleRecord);
 recordBtn.id = 'recordBtn';
@@ -1039,10 +1111,15 @@ function makeHand(idx) {
     tipFilter: new PointFilter(1.4, 2.2),
     palmFilter: new PointFilter(1.1, 1.6),
     target: null, display: null, mode: 'none',
-    action: null, lastPoint: null, lastDrawAt: 0, stampCooldown: 0, seen: false
+    action: null, lastPoint: null, lastDrawAt: 0, stampCooldown: 0, seen: false,
+    lastTipNorm: null, lastSeenAt: 0
   };
 }
 var handsArr = [makeHand(0), makeHand(1)];
+function hideHandVisuals(hand) {
+  hand.cursorEl.style.display = 'none';
+  hand.eraserEl.style.display = 'none';
+}
 function endHandAction(hand) {
   if (hand.action) { pushAction(hand.action); hand.action = null; }
   hand.lastPoint = null;
@@ -1050,51 +1127,59 @@ function endHandAction(hand) {
 
 /* Inference results: filter + store targets only; rAF loop draws. */
 function onResults(results) {
-  handFps.tick(performance.now());
-  var list = results.multiHandLandmarks || [];
-  var handed = results.multiHandedness || [];
+  var nowMs = performance.now();
+  handFps.tick(nowMs);
+  var list = (results.multiHandLandmarks || []).slice(0, 2);
   var used = [false, false];
-  var anySeen = false;
 
-  list.slice(0, 2).forEach(function (lm, i) {
-    var slot = i;
-    var label = handed[i] && handed[i].label;
-    if (label === 'Left') slot = 0;
-    else if (label === 'Right') slot = 1;
-    if (used[slot]) slot = 1 - slot;
-    if (used[slot]) return;
-    used[slot] = true; anySeen = true;
-
-    var hand = handsArr[slot];
-    hand.seen = true;
-    var t = performance.now() / 1000;
+  /* Age gesture + raw tip ber koro, tarpor position diye slot dao —
+     ek haat kokhono duita cursor hobe na. */
+  var infos = list.map(function (lm) {
     var gesture = classifyGesture(lm);
     var rawTip = (gesture === 'pinch')
       ? { x: (lm[4].x + lm[8].x) / 2, y: (lm[4].y + lm[8].y) / 2 }
       : { x: lm[8].x, y: lm[8].y };
-    var fTip = hand.tipFilter.filter(rawTip.x, rawTip.y, t);
+    return { lm: lm, gesture: gesture, rawTip: rawTip };
+  });
+  var prevTips = handsArr.map(function (h) {
+    return (h.lastTipNorm && nowMs - h.lastSeenAt < 1000) ? h.lastTipNorm : null;
+  });
+  var slots = assignHandSlots(prevTips, infos.map(function (i) { return i.rawTip; }));
+
+  infos.forEach(function (info, i) {
+    var slot = slots[i];
+    if (used[slot]) return;
+    used[slot] = true;
+    var lm = info.lm, hand = handsArr[slot];
+    hand.seen = true;
+    hand.lastTipNorm = info.rawTip;
+    hand.lastSeenAt = nowMs;
+    var t = nowMs / 1000;
+    var fTip = hand.tipFilter.filter(info.rawTip.x, info.rawTip.y, t);
     var pred = hand.tipFilter.predict(fTip, 0.03);
     var fPalm = hand.palmFilter.filter(
       (lm[0].x + lm[9].x) / 2, (lm[0].y + lm[9].y) / 2, t);
     hand.target = {
       tip: mapPoint(pred.x, pred.y),
       palm: mapPoint(fPalm.x, fPalm.y),
-      gesture: gesture, t: performance.now()
+      gesture: info.gesture, t: nowMs
     };
   });
 
   handsArr.forEach(function (hand, i) {
     if (!used[i] && hand.seen) {
-      hand.seen = false; hand.target = null;
+      hand.seen = false; hand.target = null; hand.display = null;
+      hand.mode = 'none';
+      hideHandVisuals(hand);          // haat nai = cursor sathe sathe gayeb
       hand.tipFilter.reset(); hand.palmFilter.reset();
       endHandAction(hand);
     }
   });
-  if (!anySeen && state.cameraOn) setStatus('👋 Haat camera r samne ano');
+  if (!list.length && state.cameraOn) setStatus('👋 Haat camera r samne ano');
 }
 
 /* ================= RENDER LOOP (rAF, decoupled) ================= */
-var lastFpsUpdate = 0;
+var lastFpsUpdate = 0, lastRecComposite = 0;
 function renderLoop() {
   requestAnimationFrame(renderLoop);
   var now = performance.now();
@@ -1102,12 +1187,15 @@ function renderLoop() {
   if (now - lastFpsUpdate > 500) {
     lastFpsUpdate = now;
     if (!state.fpsMini)
-      fpsText.textContent = renderFps.rate(now) + ' FPS · Hand ' + handFps.rate(now);
+      fpsText.textContent = renderFps.rate(now) + ' FPS · Hand ' + handFps.rate(now) +
+        ' · ' + modeSettings(state.perfMode).icon;
     updateRecTimer(now);
     if (state.rainbow) brushDot.style.background = currentColor();
   }
-  if (state.recording && recCtx)
+  if (state.recording && recCtx && now - lastRecComposite >= 33) {
+    lastRecComposite = now;
     drawComposite(recCtx, recCanvas.width, recCanvas.height);
+  }
 
   // first hand over the toolbar owns hover-select (no conflicts)
   var hoverHand = null;
@@ -1121,11 +1209,10 @@ function renderLoop() {
 
   handsArr.forEach(function (hand) {
     var tgt = hand.target;
-    if (!tgt || now - tgt.t > 350) {                 // hand lost / stale
-      if (hand.mode !== 'none' && !tgt) {
-        hand.mode = 'none'; hand.display = null;
-        hand.cursorEl.style.display = 'none';
-        hand.eraserEl.style.display = 'none';
+    if (!tgt || now - tgt.t > 300) {                 // hand lost / stale
+      if (hand.mode !== 'none' || hand.display) {
+        hand.mode = 'none'; hand.display = null; hand.target = null;
+        hideHandVisuals(hand);        // purano cursor pore thakbe na
         endHandAction(hand);
       }
       return;
@@ -1226,12 +1313,15 @@ canvas.addEventListener('pointermove', function (e) {
 
 /* ================= CAMERA (manual stream, clean flip) ================= */
 var handsObj = null, stream = null, sending = false, sendLoopOn = false;
+var lastSendAt = 0;
 
 function sendLoop() {
   requestAnimationFrame(sendLoop);
-  if (!handsObj || sending || !state.cameraOn) return;
+  if (!handsObj || !state.cameraOn || document.hidden) return;
+  if (!shouldSendFrame(performance.now(), lastSendAt, sending)) return;
   if (video.readyState < 2 || video.videoWidth === 0) return;
   sending = true;
+  lastSendAt = performance.now();
   handsObj.send({ image: video }).then(function () {
     sending = false;
   }).catch(function () { sending = false; });
@@ -1243,6 +1333,7 @@ function startStream(facing, stopFirst, onProgress) {
   }
   var getUM = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   return acquireCameraStream(getUM, facing, {
+    mode: state.perfMode,
     onProgress: onProgress,
     attach: function (s) {
       if (stream && stream !== s) stopStreamTracks(stream);
@@ -1273,7 +1364,8 @@ function flipCamera() {
   }).then(function () {
     state.facing = next;
     handsArr.forEach(function (h) {
-      h.tipFilter.reset(); h.palmFilter.reset(); h.display = null; endHandAction(h);
+      h.tipFilter.reset(); h.palmFilter.reset(); h.display = null;
+      h.target = null; h.seen = false; hideHandVisuals(h); endHandAction(h);
     });
     setStatus(next === 'user' ? '🤳 Front camera' : '📷 Back camera');
   }).catch(function () {
@@ -1281,6 +1373,85 @@ function flipCamera() {
     startStream(state.facing).then(function () {
       setStatus('❌ Onno camera pawa jay nai — ager camera te fire gelam');
     }).catch(function () {
+      state.cameraOn = false;
+      setStatus('❌ Camera bondho hoye geche — page reload kore abar try koro');
+    });
+  });
+}
+
+/* ================= PERF MODE (Speed / Quality) ================= */
+function createHands() {
+  var h = new Hands({
+    locateFile: function (f) {
+      return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f;
+    }
+  });
+  h.setOptions({
+    maxNumHands: 2,
+    modelComplexity: modeSettings(state.perfMode).modelComplexity,
+    minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
+  });
+  h.onResults(onResults);
+  return h;
+}
+function resetHandsVisual() {
+  handsArr.forEach(function (h) {
+    h.tipFilter.reset(); h.palmFilter.reset(); h.display = null;
+    h.target = null; h.seen = false; h.mode = 'none';
+    h.lastTipNorm = null; hideHandVisuals(h); endHandAction(h);
+  });
+  ringEl.style.display = 'none'; state.hoverBtn = null;
+}
+var modeSwitching = false;
+function togglePerfMode() {
+  if (modeSwitching) return;
+  var prev = state.perfMode;
+  var next = prev === 'speed' ? 'quality' : 'speed';
+  function applyMode(m, persist) {
+    state.perfMode = m;
+    if (persist) {
+      try { localStorage.setItem('gd-perf-mode', m); } catch (e) {}
+    }
+    refreshToolbar();
+    resizeCanvas();
+  }
+  if (!state.cameraOn) {
+    applyMode(next, true);
+    var ms0 = modeSettings(next);
+    setStatus(ms0.icon + ' ' + ms0.label + ' mode — camera chalu korlei cholbe');
+    return;
+  }
+  if (typeof Hands === 'undefined') {
+    setStatus('❌ Hand-tracking library load hoy nai');
+    return;
+  }
+  modeSwitching = true;
+  applyMode(next, false);
+  resetHandsVisual();
+  setStatus('🔄 ' + modeSettings(next).label + ' mode e jacche...');
+  var oldHands = handsObj;
+  handsObj = createHands();
+  if (oldHands && oldHands.close) { try { oldHands.close(); } catch (e) {} }
+  sending = false;
+  startStream(state.facing, true).then(function () {
+    modeSwitching = false;
+    applyMode(next, true);
+    var ms = modeSettings(next);
+    setStatus(ms.icon + ' ' + ms.label + ' mode ON' +
+      (next === 'speed' ? ' — FPS bhalo hobe' : ' — picture sharp hobe'));
+  }).catch(function () {
+    /* fail hole ager mode e fire jao */
+    applyMode(prev, false);
+    resetHandsVisual();
+    var badHands = handsObj;
+    handsObj = createHands();
+    if (badHands && badHands.close) { try { badHands.close(); } catch (e) {} }
+    sending = false;
+    startStream(state.facing, true).then(function () {
+      modeSwitching = false;
+      setStatus('❌ Mode bodlano jay nai — ager mode ei achi');
+    }).catch(function () {
+      modeSwitching = false;
       state.cameraOn = false;
       setStatus('❌ Camera bondho hoye geche — page reload kore abar try koro');
     });
@@ -1330,18 +1501,7 @@ startBtn.addEventListener('click', function () {
   startBtn.innerHTML = '⏳ Camera chalu hocche...';
   showCamHint(null);
 
-  if (!handsObj) {
-    handsObj = new Hands({
-      locateFile: function (f) {
-        return 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f;
-      }
-    });
-    handsObj.setOptions({
-      maxNumHands: 2, modelComplexity: 1,
-      minDetectionConfidence: 0.5, minTrackingConfidence: 0.5
-    });
-    handsObj.onResults(onResults);
-  }
+  if (!handsObj) handsObj = createHands();
 
   startStream(state.facing, false, function (attempt, total, phase) {
     if (phase === 'wait') {
